@@ -131,10 +131,12 @@ if (isTouchOnly || performance.now() < scrollQuietUntil) return;
 const r = card.getBoundingClientRect();
 const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
 const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-tx = (nx - 0.5) * maxDeg * 2;
-ty = (0.5 - ny) * maxDeg * 2;
-ts = hoverScale;
-tl = -7.2;
+const isTopClip = frameEl.dataset.topClipped === "1";
+const isBotClip = frameEl.dataset.botClipped === "1";
+tx = (nx - 0.5) * maxDeg * (isTopClip || isBotClip ? 1.1 : 2);
+ty = (0.5 - ny) * maxDeg * (isTopClip || isBotClip ? 1.1 : 2);
+ts = (isTopClip || isBotClip) ? 1 : hoverScale;
+tl = isTopClip ? 0 : (isBotClip ? -3.2 : -7.2);
 active = true;
 frameEl.style.willChange = "transform";
 if (isCardFrame) card.style.zIndex = "12";
@@ -663,7 +665,7 @@ const paneEl = document.getElementById(`pane-${view}`);
 const innerSc = paneEl?.querySelector(".sheet-body, .settings-sections");
 if (innerSc) innerSc.scrollTop = 0;
 paneEl?.querySelector(".sheet-head")?.classList.remove("is-scrolled");
-syncStickyBars();
+syncStageScroll(true);
 }
 requestAnimationFrame(() => {
 moveNavIndicator();
@@ -671,7 +673,7 @@ syncSeg(document.getElementById("catSeg"), true);
 syncSeg(document.getElementById("musicSeg"), true);
 syncSeg(document.getElementById("taskSeg"), true);
 syncSeg(document.getElementById("qualSeg"), true);
-syncStickyBars();
+syncStageScroll(true);
 });
 };
 let heroSlot = 0, heroReqId = 0, heroTextTimer = null;
@@ -784,7 +786,7 @@ ${w.missing ? `<span class="spec-chip spec-chip--warn">缺 ${w.missing} 集</spa
 </div>
 ${w.missing ? `<div class="media-bar"><i style="width:${pct}%"></i></div>` : ""}
 </div>
-<div style="padding:0 2px;display:flex;flex-direction:column;gap:2px;">
+<div class="media-meta" style="padding:0 2px;display:flex;flex-direction:column;gap:2px;">
 <div class="media-title">${w.title}</div>
 <div class="media-sub">${w.year} · ${w.total > 1 ? w.eps : w.spec} · ${w.size}</div>
 </div>
@@ -796,6 +798,7 @@ const w = WORKS.find((x) => x.id === card.dataset.wid);
 bindInertialTilt(card, card.querySelector(".media-frame"), 6.24, 1.0432);
 card.onclick = () => openInspector("cinema", w);
 });
+if (typeof syncStageScroll === "function") requestAnimationFrame(() => syncStageScroll(true));
 }
 function patchMusicGrid() {
 const st = MUSIC_STATS[musicCat];
@@ -815,7 +818,7 @@ ${a.issue ? `<span class="spec-chip spec-chip--warn">${a.issue}</span>` : ""}
 </div>
 </div>
 </div>
-<div style="padding:0 2px;display:flex;flex-direction:column;gap:2px;">
+<div class="media-meta" style="padding:0 2px;display:flex;flex-direction:column;gap:2px;">
 <div class="media-title">${a.title}</div>
 <div class="media-sub">${a.artist} · ${a.tracks.length} 首 · ${a.size}</div>
 </div>
@@ -826,6 +829,7 @@ const a = ALBUMS.find((x) => x.id === card.dataset.aid);
 bindInertialTilt(card, card.querySelector(".media-frame"), 6.24, 1.0432);
 card.onclick = () => openInspector("music", a);
 });
+if (typeof syncStageScroll === "function") requestAnimationFrame(() => syncStageScroll(true));
 }
 window.openInspector = (kind, item) => {
 const box = document.getElementById("inspectorBox");
@@ -1269,6 +1273,11 @@ requestAnimationFrame(() => {
 domainSpringX.to(activeDomain === "cinema" ? 0 : 100, true);
 moveNavIndicator(true);
 });
+const animEnd = performance.now() + 380;
+(function trackSidebarEdgeClip(now) {
+syncStageScroll(true);
+if (now < animEnd) requestAnimationFrame(trackSidebarEdgeClip);
+})(performance.now());
 clearTimeout(sidebarLensTimer);
 sidebarLensTimer = setTimeout(() => {
 refreshLenses();
@@ -1277,6 +1286,7 @@ syncSeg(document.getElementById("catSeg"), true);
 syncSeg(document.getElementById("musicSeg"), true);
 syncSeg(document.getElementById("taskSeg"), true);
 syncSeg(document.getElementById("qualSeg"), true);
+syncStageScroll(true);
 }, 370);
 };
 document.getElementById("mobileMenuBtn").onclick = () => document.documentElement.classList.toggle("is-mobile-nav");
@@ -1357,6 +1367,91 @@ document.querySelectorAll("#qualSeg .seg__btn").forEach((b) => { b.onclick = () 
 const stageScrollEl = document.getElementById("stageScroll");
 const settingsScrollEl = document.querySelector("#pane-settings .settings-sections");
 const scrollerMeta = new WeakMap();
+let lastEdgeSyncKey = "";
+function getOffsetTopIn(el, ancestor) {
+let top = 0, cur = el;
+while (cur && cur !== ancestor) {
+top += cur.offsetTop;
+cur = cur.offsetParent;
+}
+return top;
+}
+function syncEdgeCompress() {
+const pane = document.getElementById(`pane-${activeView}`);
+if (!pane || (activeView !== "cinema-lib" && activeView !== "music-lib")) return;
+const st = stageScrollEl.scrollTop;
+const viewH = stageScrollEl.clientHeight;
+if (viewH <= 0) return;
+const isMobile = window.innerWidth <= 860;
+const heroR = isMobile ? 16 : 20;
+const cardR = activeView === "music-lib" ? 13 : 12;
+const hero = pane.querySelector(".hero-banner");
+const frames = pane.querySelectorAll(".media-frame");
+const metas = pane.querySelectorAll(".media-meta");
+const frameReads = [];
+if (hero && hero.offsetHeight > 0) {
+frameReads.push({ el: hero, top: getOffsetTopIn(hero, stageScrollEl), h: hero.offsetHeight, r: heroR, isCard: false });
+}
+for (let i = 0; i < frames.length; i++) {
+const f = frames[i];
+const h = f.offsetHeight;
+if (h > 0) frameReads.push({ el: f, top: getOffsetTopIn(f, stageScrollEl), h, r: cardR, isCard: true });
+}
+const metaReads = [];
+for (let i = 0; i < metas.length; i++) {
+const m = metas[i];
+const h = m.offsetHeight;
+if (h > 0) metaReads.push({ el: m, top: getOffsetTopIn(m, stageScrollEl), h });
+}
+const viewBot = st + viewH;
+for (let i = 0; i < frameReads.length; i++) {
+const item = frameReads[i];
+const topRaw = st - item.top;
+const botRaw = (item.top + item.h) - viewBot;
+const el = item.el;
+if (topRaw <= 0 && botRaw <= 0) {
+if (el.style.clipPath) el.style.clipPath = "";
+if (item.isCard) {
+if (el.dataset.topClipped) delete el.dataset.topClipped;
+if (el.dataset.botClipped) delete el.dataset.botClipped;
+}
+continue;
+}
+if (topRaw >= item.h + 2 || botRaw >= item.h + 2) {
+if (el.style.clipPath) el.style.clipPath = "";
+if (item.isCard) {
+if (el.dataset.topClipped) delete el.dataset.topClipped;
+if (el.dataset.botClipped) delete el.dataset.botClipped;
+}
+continue;
+}
+const topCut = topRaw > 0 ? Math.min(item.h, topRaw + 0.75) : 0;
+const botCut = botRaw > 0 ? Math.min(item.h, botRaw + 0.75) : 0;
+const rem = item.h - topCut - botCut;
+const nextClip = rem <= 1.5
+? "inset(50% 0px 50% 0px)"
+: `inset(${topCut.toFixed(2)}px 0px ${botCut.toFixed(2)}px 0px round ${item.r}px)`;
+if (el.style.clipPath !== nextClip) el.style.clipPath = nextClip;
+if (item.isCard) {
+if (topCut > 0) el.dataset.topClipped = "1";
+else if (el.dataset.topClipped) delete el.dataset.topClipped;
+if (botCut > 0) el.dataset.botClipped = "1";
+else if (el.dataset.botClipped) delete el.dataset.botClipped;
+}
+}
+for (let i = 0; i < metaReads.length; i++) {
+const m = metaReads[i];
+const visTop = Math.max(m.top, st);
+const visBot = Math.min(m.top + m.h, viewBot);
+const visH = Math.max(0, visBot - visTop);
+if (visH >= m.h - 0.5) {
+if (m.el.style.opacity) m.el.style.opacity = "";
+} else {
+const op = (visH / m.h).toFixed(3);
+if (m.el.style.opacity !== op) m.el.style.opacity = op;
+}
+}
+}
 function syncStickyBars() {
 const st = stageScrollEl.scrollTop;
 const pane = document.getElementById(`pane-${activeView}`);
@@ -1370,6 +1465,13 @@ const trigger = hero ? (hero.offsetTop + hero.offsetHeight + 20) : 0;
 const stuck = hero ? (st >= trigger - 2) : (st > 8);
 bar.classList.toggle("is-stuck", stuck);
 });
+}
+function syncStageScroll(force = false) {
+const key = `${activeView}|${stageScrollEl.scrollTop.toFixed(2)}|${stageScrollEl.clientHeight}|${stageScrollEl.clientWidth}`;
+if (!force && key === lastEdgeSyncKey) return;
+lastEdgeSyncKey = key;
+syncStickyBars();
+syncEdgeCompress();
 }
 function attachSmoothWheel(scEl) {
 if (!scEl) return;
@@ -1387,12 +1489,14 @@ const diff = targetY - curY;
 if (Math.abs(diff) < 0.45) {
 curY = targetY;
 scEl.scrollTop = curY;
+if (scEl === stageScrollEl) syncStageScroll();
 rafId = null;
 lastTs = 0;
 return;
 }
 curY += diff * (1 - Math.exp(-14.5 * dt));
 scEl.scrollTop = curY;
+if (scEl === stageScrollEl) syncStageScroll();
 scrollQuietUntil = now + 130;
 rafId = requestAnimationFrame(step);
 }
@@ -1443,13 +1547,16 @@ attachSmoothWheel(scEl);
 scrollerMeta.set(scEl, { raf: false });
 scEl.addEventListener("scroll", () => {
 scrollQuietUntil = performance.now() + 130;
+if (scEl === stageScrollEl) {
+syncStageScroll();
+return;
+}
 const meta = scrollerMeta.get(scEl);
 if (meta.raf) return;
 meta.raf = true;
 requestAnimationFrame(() => {
 meta.raf = false;
 const st = scEl.scrollTop;
-if (scEl === stageScrollEl) syncStickyBars();
 if (scEl.classList.contains("sheet-body")) {
 scEl.parentElement?.querySelector(".sheet-head")?.classList.toggle("is-scrolled", st > 4);
 }
@@ -1484,7 +1591,8 @@ syncSeg(document.getElementById("catSeg"), true);
 syncSeg(document.getElementById("musicSeg"), true);
 syncSeg(document.getElementById("taskSeg"), true);
 syncSeg(document.getElementById("qualSeg"), true);
-clearTimeout(rt); rt = setTimeout(refreshLenses, 180);
+syncStageScroll(true);
+clearTimeout(rt); rt = setTimeout(() => { refreshLenses(); syncStageScroll(true); }, 180);
 });
 patchCinemaGrid();
 patchMusicGrid();
@@ -1499,4 +1607,5 @@ requestAnimationFrame(() => {
 moveNavIndicator(true);
 syncSeg(document.getElementById("catSeg"), true);
 refreshLenses();
+syncStageScroll(true);
 });</script></body></html>
